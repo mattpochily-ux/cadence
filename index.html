@@ -11,7 +11,7 @@
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{height:100%;margin:0}
 body{--bg:#161616;background:var(--bg);color:#fff;font:16px/1.4 Archivo,system-ui,sans-serif;display:flex;flex-direction:column;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));transition:background .35s;-webkit-user-select:none;user-select:none}
-body.in{--bg:#0f8a3c}body.near{--bg:#c98a00}body.off{--bg:#b3122a}
+body.in{--bg:#0f8a3c}body.out{--bg:#c98a00}
 button{font:600 17px Archivo,system-ui,sans-serif;color:#fff;border:0;border-radius:14px;min-height:52px;cursor:pointer}
 button:focus-visible{outline:3px solid #fff;outline-offset:2px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -102,9 +102,7 @@ function paint() {
   body.className = '';
   if (!target || !pedaling()) return;
   const [lo, hi] = target;
-  if (rpm >= lo && rpm <= hi) body.className = 'in';
-  else if (rpm >= lo - 3 && rpm <= hi + 3) body.className = 'near';
-  else body.className = 'off';
+  body.className = rpm >= lo && rpm <= hi ? 'in' : 'out';
 }
 
 function onData(e) {
