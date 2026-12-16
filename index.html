@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Cadence</title>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..900&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0}
+body{--bg:#161616;background:var(--bg);color:#fff;font:16px/1.4 Archivo,system-ui,sans-serif;display:flex;flex-direction:column;padding:max(16px,env(safe-area-inset-top)) 16px max(16px,env(safe-area-inset-bottom));transition:background .35s;-webkit-user-select:none;user-select:none}
+body.in{--bg:#0f8a3c}body.near{--bg:#c98a00}body.off{--bg:#b3122a}
+button{font:600 17px Archivo,system-ui,sans-serif;color:#fff;border:0;border-radius:14px;min-height:52px;cursor:pointer}
+button:focus-visible{outline:3px solid #fff;outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+#top{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:15px;color:rgba(255,255,255,.75)}
+#status.err{color:#ffb3b3}
+#clock{font-variant-numeric:tabular-nums;font-weight:600;color:#fff;font-size:20px}
+#main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+#rpm{font-weight:900;font-stretch:115%;font-size:clamp(150px,52vw,340px);line-height:.85;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+#tgt{font-size:24px;font-weight:600;margin-top:10px;color:rgba(255,255,255,.85)}
+#mini{display:flex;gap:28px;margin-top:18px;color:rgba(255,255,255,.75);font-size:14px}
+#mini b{display:block;color:#fff;font-size:24px;font-variant-numeric:tabular-nums}
+</style>
+<div id="top"><span id="status">Not connected</span><span id="clock">0:00</span></div>
+<div id="main">
+  <div id="rpm">--</div>
+  <div id="tgt">No target</div>
+  <div id="mini">
+    <div><b id="avg">0</b>avg</div>
+    <div><b id="max">0</b>max</div>
+    <div><b id="pct">–</b>in range</div>
+  </div>
+</div>
+
+<style>
+#chips{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:10px}
+#chips button{background:rgba(0,0,0,.35);font-size:18px;font-variant-numeric:tabular-nums;min-height:58px}
+#chips button.sel{background:#fff;color:#111}
+#bar{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+#go{background:#fff;color:#111}
+#end{background:rgba(0,0,0,.35)}
+</style>
+<div id="chips"></div>
+<div id="bar">
+  <button id="go">Connect sensor</button>
+  <button id="end">End ride</button>
+</div>
+
+<style>
+#sheet{position:fixed;inset:0;background:#161616;display:none;flex-direction:column;padding:max(24px,env(safe-area-inset-top)) 20px max(20px,env(safe-area-inset-bottom));overflow:auto}
+#sheet.show{display:flex}
+#sheet h2{font-weight:900;font-stretch:115%;font-size:40px;line-height:1.05;margin:0 0 20px}
+#sum{display:grid;grid-template-columns:1fr 1fr;gap:16px 12px;margin-bottom:24px}
+#sum div{color:#9a9a9a;font-size:14px}
+#sum b{display:block;color:#fff;font-size:34px;font-weight:800;font-variant-numeric:tabular-nums}
+#sheet h3{font-size:15px;color:#9a9a9a;font-weight:600;margin:8px 0}
+#hist{list-style:none;padding:0;margin:0 0 20px}
+#hist li{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid #2a2a2a;font-size:15px;font-variant-numeric:tabular-nums}
+#hist li span:last-child{color:#9a9a9a}
+#new{background:#fff;color:#111;margin-top:auto}
+</style>
+<div id="sheet">
+  <h2>Ride done</h2>
+  <div id="sum"></div>
+  <h3>Past rides</h3>
+  <ul id="hist"></ul>
+  <button id="new">New ride</button>
+</div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const body = document.body, rpmEl = $('rpm'), st = $('status'), go = $('go');
+const RANGES = [55,65,75,85,95,105,115].map(a => [a, a + 10]);
+let dev = null, lastRevs = null, lastTime = null, lastEvent = 0, rpm = 0, want = false, wake = null;
+let target = null, sum = 0, n = 0, max = 0, secs = 0, tSecs = 0, inSecs = 0;
+
+$('chips').innerHTML = RANGES.map((r, i) => `<button data-i="${i}">${r[0]}–${r[1]}</button>`).join('') + '<button data-i="-1">Off</button>';
+$('chips').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = +b.dataset.i;
+  target = i < 0 ? null : RANGES[i];
+  for (const c of $('chips').children) c.classList.toggle('sel', c === b && i >= 0);
+  $('tgt').textContent = target ? `Target ${target[0]}–${target[1]}` : 'No target';
+  paint();
+});
+
+function say(msg, err) { st.textContent = msg; st.className = err ? 'err' : ''; }
+if (!navigator.bluetooth) { say('No Bluetooth here — open in Bluefy', true); go.disabled = true; }
+
+const pedaling = () => Date.now() - lastEvent < 3000;
+
+function paint() {
+  body.className = '';
+  if (!target || !pedaling()) return;
+  const [lo, hi] = target;
+  if (rpm >= lo && rpm <= hi) body.className = 'in';
+  else if (rpm >= lo - 3 && rpm <= hi + 3) body.className = 'near';
+  else body.className = 'off';
+}
+
+function onData(e) {
+  const dv = e.target.value, flags = dv.getUint8(0);
+  let i = 1;
+  if (flags & 1) i += 6;
+  if (!(flags & 2)) { say('No cadence data — check sensor mode', true); return; }
+  const revs = dv.getUint16(i, true), time = dv.getUint16(i + 2, true);
+  if (lastRevs !== null) {
+    const dr = (revs - lastRevs) & 0xFFFF, dt = (time - lastTime) & 0xFFFF;
+    if (dt > 0 && dr > 0) {
+      const v = Math.round(dr * 61440 / dt);
+      if (v < 250) { rpm = v; rpmEl.textContent = v; lastEvent = Date.now(); sum += v; n++; if (v > max) max = v; paint(); }
+    }
+  }
+  if (lastRevs === null || time !== lastTime) { lastRevs = revs; lastTime = time; }
+  say('Connected');
+}
+
+const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+setInterval(() => {
+  if (!want) return;
+  if (pedaling()) {
+    secs++;
+    if (target) { tSecs++; if (rpm >= target[0] && rpm <= target[1]) inSecs++; }
+  } else if (lastEvent) { rpm = 0; rpmEl.textContent = 0; }
+  paint();
+  $('clock').textContent = fmt(secs);
+  $('avg').textContent = n ? Math.round(sum / n) : 0;
+  $('max').textContent = max;
+  $('pct').textContent = tSecs ? Math.round(100 * inSecs / tSecs) + '%' : '–';
+}, 1000);
+
+async function keepAwake() { try { wake = await navigator.wakeLock?.request('screen'); } catch (e) {} }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && want) keepAwake(); });
+
+async function connectGatt() {
+  say('Connecting…');
+  const s = await dev.gatt.connect();
+  const ch = await (await s.getPrimaryService('cycling_speed_and_cadence')).getCharacteristic('csc_measurement');
+  ch.addEventListener('characteristicvaluechanged', onData);
+  await ch.startNotifications();
+  lastRevs = null;
+  say('Connected — pedal');
+}
+
+async function reconnect() {
+  if (!want) return;
+  say('Reconnecting…', true); rpmEl.textContent = '--'; lastEvent = 0; paint();
+  for (let k = 0; k < 15 && want; k++) {
+    try { await connectGatt(); return; } catch (e) { await new Promise(r => setTimeout(r, 2000)); }
+  }
+  say('Lost sensor — tap Connect', true); want = false; go.textContent = 'Connect sensor';
+}
+
+go.addEventListener('click', async () => {
+  if (want) {
+    want = false; dev?.gatt.disconnect(); rpmEl.textContent = '--'; lastEvent = 0; paint();
+    say('Not connected'); go.textContent = 'Connect sensor';
+    try { wake?.release(); } catch (e) {}
+    return;
+  }
+  try {
+    dev = await navigator.bluetooth.requestDevice({ filters: [{ services: ['cycling_speed_and_cadence'] }] });
+    dev.addEventListener('gattserverdisconnected', reconnect);
+    want = true;
+    await connectGatt();
+    go.textContent = 'Disconnect';
+    keepAwake();
+  } catch (e) {
+    want = false;
+    say(e.name === 'NotFoundError' ? 'Spin the crank, then Connect' : 'Error: ' + e.message, true);
+  }
+});
+
+function load() { try { return JSON.parse(localStorage.getItem('rides') || '[]'); } catch (e) { return []; } }
+
+function showSheet(ride) {
+  $('sum').innerHTML = ride ? [
+    ['Time', fmt(ride.secs)], ['In range', ride.pct == null ? '–' : ride.pct + '%'],
+    ['Avg RPM', ride.avg], ['Max RPM', ride.max]
+  ].map(([k, v]) => `<div><b>${v}</b>${k}</div>`).join('') : '';
+  $('sheet').querySelector('h2').textContent = ride ? 'Ride done' : 'Past rides';
+  $('hist').innerHTML = load().slice(0, 20).map(r =>
+    `<li><span>${new Date(r.when).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${fmt(r.secs)}</span><span>avg ${r.avg} · ${r.pct == null ? '–' : r.pct + '% in'}</span></li>`
+  ).join('') || '<li><span>No rides yet</span></li>';
+  $('sheet').classList.add('show');
+}
+
+$('end').addEventListener('click', () => {
+  let ride = null;
+  if (secs >= 30) {
+    ride = { when: Date.now(), secs, avg: n ? Math.round(sum / n) : 0, max, pct: tSecs ? Math.round(100 * inSecs / tSecs) : null };
+    try { localStorage.setItem('rides', JSON.stringify([ride, ...load()].slice(0, 100))); } catch (e) {}
+  }
+  showSheet(ride);
+});
+
+$('new').addEventListener('click', () => {
+  sum = n = max = secs = tSecs = inSecs = 0;
+  $('clock').textContent = '0:00'; $('avg').textContent = 0; $('max').textContent = 0; $('pct').textContent = '–';
+  $('sheet').classList.remove('show');
+});
+}
+</script>
+</body>
+</html>
